@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="hr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kreditni kalkulator</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; max-width: 980px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 14px; padding: 16px; box-shadow: 0 2px 10px rgba(0,0,0,.04); }
+    label { display:block; font-weight: 600; margin: 10px 0 6px; }
+    input, select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #ccc; }
+    button { padding: 12px 14px; border: 0; border-radius: 12px; cursor: pointer; font-weight: 700; }
+    .btn { background: #111; color: #fff; width: 100%; margin-top: 14px; }
+    .muted { color:#666; font-size: 14px; }
+    .kpi { display:grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+    .kpi .box { background:#f7f7f7; border-radius: 12px; padding: 12px; }
+    .kpi .v { font-size: 18px; font-weight: 800; }
+    table { width:100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { border-bottom: 1px solid #eee; padding: 10px; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    .row { display:flex; gap: 10px; }
+    .row > div { flex: 1; }
+    @media (max-width: 820px){ .grid { grid-template-columns: 1fr; } .kpi { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Kreditni kalkulator</h1>
+  <p class="muted">Izračun je informativan. Točan iznos ovisi o uvjetima banke, datumu dospijeća i načinu obračuna.</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Unos</h2>
+
+      <label>Iznos kredita (€)</label>
+      <input id="principal" type="number" min="0" step="100" value="200000">
+
+      <div class="row">
+        <div>
+          <label>Rok otplate</label>
+          <input id="years" type="number" min="1" step="1" value="30">
+        </div>
+        <div>
+          <label>Jedinica</label>
+          <select id="termUnit">
+            <option value="years" selected>Godine</option>
+            <option value="months">Mjeseci</option>
+          </select>
+        </div>
+      </div>
+
+      <label>Nominalna godišnja kamata (%)</label>
+      <input id="rate" type="number" min="0" step="0.01" value="3.60">
+
+      <label>Model otplate</label>
+      <select id="model">
+        <option value="annuity" selected>Anuitet (ista rata)</option>
+        <option value="linear">Linearna (ista glavnica)</option>
+      </select>
+
+      <h3 style="margin-top:16px;">Opcionalno</h3>
+
+      <div class="row">
+        <div>
+          <label>Naknada za obradu (%)</label>
+          <input id="feePct" type="number" min="0" step="0.01" value="0.00">
+        </div>
+        <div>
+          <label>Naknada fiksno (€)</label>
+          <input id="feeFix" type="number" min="0" step="1" value="0">
+        </div>
+      </div>
+
+      <label>Mjesečno osiguranje / trošak (€)</label>
+      <input id="monthlyExtra" type="number" min="0" step="1" value="0">
+
+      <button class="btn" id="calcBtn">Izračunaj</button>
+    </div>
+
+    <div class="card">
+      <h2>Rezultat</h2>
+      <div class="kpi">
+        <div class="box">
+          <div class="muted">Mjesečna rata</div>
+          <div class="v" id="kpiPayment">—</div>
+        </div>
+        <div class="box">
+          <div class="muted">Ukupno vraćeno</div>
+          <div class="v" id="kpiTotal">—</div>
+        </div>
+        <div class="box">
+          <div class="muted">Ukupna kamata</div>
+          <div class="v" id="kpiInterest">—</div>
+        </div>
+      </div>
+      <p class="muted" id="kpiFees" style="margin-top:10px;"></p>
+
+      <h3>Amortizacijski plan</h3>
+      <div class="muted">Prikaz prvih 24 rata (da ne ubijemo browser).</div>
+      <div style="overflow:auto; max-height: 420px;">
+        <table id="table">
+          <thead>
+            <tr>
+              <th>Rata</th>
+              <th>Rata ukupno</th>
+              <th>Kamata</th>
+              <th>Glavnica</th>
+              <th>Preostalo</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <button style="margin-top:12px; width:100%; background:#f0f0f0;" id="csvBtn">Preuzmi CSV (cijeli plan)</button>
+    </div>
+  </div>
+
+<script>
+  const fmt = new Intl.NumberFormat('hr-HR', { style:'currency', currency:'EUR' });
+
+  function getTermMonths() {
+    const termUnit = document.getElementById('termUnit').value;
+    const val = Number(document.getElementById('years').value || 0);
+    return termUnit === 'years' ? Math.round(val * 12) : Math.round(val);
+  }
+
+  function annuityPayment(P, annualRate, n) {
+    const r = annualRate / 12;
+    if (r === 0) return P / n;
+    return P * (r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+  }
+
+  function buildSchedule({P, annualRate, n, model, monthlyExtra}) {
+    const r = annualRate / 12;
+    let balance = P;
+    const rows = [];
+    let totalPaid = 0;
+    let totalInterest = 0;
+
+    if (model === 'annuity') {
+      const basePay = annuityPayment(P, annualRate, n);
+      for (let i=1; i<=n; i++) {
+        const interest = balance * r;
+        const principal = basePay - interest;
+        balance = Math.max(0, balance - principal);
+        const pay = basePay + monthlyExtra;
+        totalPaid += pay;
+        totalInterest += interest;
+        rows.push({i, pay: basePay, interest, principal, balance, extra: monthlyExtra});
+      }
+      return { rows, baseMonthly: basePay, totalPaid, totalInterest };
+    }
+
+    // linear: fixed principal each month
+    const fixedPrincipal = P / n;
+    for (let i=1; i<=n; i++) {
+      const interest = balance * r;
+      const pay = fixedPrincipal + interest;
+      balance = Math.max(0, balance - fixedPrincipal);
+      totalPaid += (pay + monthlyExtra);
+      totalInterest += interest;
+      rows.push({i, pay, interest, principal: fixedPrincipal, balance, extra: monthlyExtra});
+    }
+    return { rows, baseMonthly: rows[0]?.pay ?? 0, totalPaid, totalInterest };
+  }
+
+  function toCSV(rows) {
+    const header = ['rata','rata_bez_dodataka','dodatno','kamata','glavnica','preostalo'];
+    const lines = [header.join(',')];
+    for (const r of rows) {
+      lines.push([r.i, r.pay.toFixed(2), r.extra.toFixed(2), r.interest.toFixed(2), r.principal.toFixed(2), r.balance.toFixed(2)].join(','));
+    }
+    return lines.join('\n');
+  }
+
+  function download(filename, text) {
+    const a = document.createElement('a');
+    a.setAttribute('href', 'data:text/plain;charset=utf-8,' + encodeURIComponent(text));
+    a.setAttribute('download', filename);
+    a.click();
+  }
+
+  function calc() {
+    const P = Number(document.getElementById('principal').value || 0);
+    const n = getTermMonths();
+    const ratePct = Number(document.getElementById('rate').value || 0);
+    const annualRate = ratePct / 100;
+    const model = document.getElementById('model').value;
+    const feePct = Number(document.getElementById('feePct').value || 0) / 100;
+    const feeFix = Number(document.getElementById('feeFix').value || 0);
+    const monthlyExtra = Number(document.getElementById('monthlyExtra').value || 0);
+
+    if (P <= 0 || n <= 0 || annualRate < 0) {
+      alert('Provjeri unos (iznos, rok, kamata).');
+      return;
+    }
+
+    const fees = (P * feePct) + feeFix;
+    const schedule = buildSchedule({P, annualRate, n, model, monthlyExtra});
+
+    // KPIs
+    const monthlyShown = (model === 'annuity')
+      ? (schedule.baseMonthly + monthlyExtra)
+      : (schedule.rows[0].pay + monthlyExtra); // first month payment for linear
+
+    const totalPaid = schedule.totalPaid + fees;
+    const totalInterest = schedule.totalInterest;
+
+    document.getElementById('kpiPayment').textContent = fmt.format(monthlyShown);
+    document.getElementById('kpiTotal').textContent = fmt.format(totalPaid);
+    document.getElementById('kpiInterest').textContent = fmt.format(totalInterest);
+    document.getElementById('kpiFees').textContent =
+      fees > 0 ? `Uključene naknade: ${fmt.format(fees)} (obrada/administracija).` : 'Naknade nisu uključene (0 €).';
+
+    // Table (first 24 rows)
+    const tbody = document.querySelector('#table tbody');
+    tbody.innerHTML = '';
+    schedule.rows.slice(0,24).forEach(r => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.i}</td>
+        <td>${fmt.format(r.pay + r.extra)}</td>
+        <td>${fmt.format(r.interest)}</td>
+        <td>${fmt.format(r.principal)}</td>
+        <td>${fmt.format(r.balance)}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+
+    // CSV download handler
+    document.getElementById('csvBtn').onclick = () => {
+      download('amortizacijski_plan.csv', toCSV(schedule.rows));
+    };
+  }
+
+  document.getElementById('calcBtn').addEventListener('click', calc);
+  calc(); // initial
+</script>
+</body>
+</html>
